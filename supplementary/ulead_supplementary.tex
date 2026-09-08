@@ -30,6 +30,8 @@
 \definecolor{darkgray}{gray}{0.85}
 
 \begin{document}
+\raggedbottom
+\bstctlcite{IEEEexample:BSTcontrol}
 
 	\title{Supplementary Material for ``Uncertainty-aware Dependency-based Anomaly Detection with TabPFN''}
 
@@ -165,7 +167,8 @@
 	The encoder is trained for 100 epochs using Adam with no weight decay and a batch size of 1024, with the learning rate scheduled from $5\times10^{-4}$ to $10^{-6}$.
 	For residual-scale normalization, one variance network is trained per latent dimension for 50 epochs using Adam with a learning rate of $10^{-3}$ and weight decay of $10^{-4}$.
 	The RCS budget is set to 500. 
-	The weights of the dependency loss $\lambda_{\mathrm{dep}}$ and the reconstruction loss $\lambda_{\mathrm{rec}}$ are set to 1 and 0.3, respectively.
+	The decoder is an independently learned affine map, and reconstruction uses the Huber loss with $\delta=1$, averaged over samples and input features. The first five encoder epochs use reconstruction only, with unit weight. Thereafter, $\lambda_{\mathrm{dep}}=1$, while the reconstruction weight is calibrated on the first post-warm-up batch as $\lambda_{\max}=0.3L_{\mathrm{dep}}/(L_{\mathrm{rec}}+10^{-8})$ (falling back to 1 if either loss is at most $10^{-8}$). At zero-based epoch $e\in\{5,\ldots,99\}$, it follows $\lambda_{\mathrm{rec}}(e)=\lambda_{\max}[1+\cos(\pi(e-5)/94)]/2$. Thus, 0.3 is a calibration factor, not a fixed reconstruction coefficient. The same schedule and calibration rule are used across datasets and seeds.
+	For numerical stability, predicted log-variances are clipped to $[-10,5]$ and the scoring denominator uses $\epsilon=10^{-8}$. Variance-network training uses at most 100,000 normal training samples.
 	The training and inference procedures are presented in Algorithms~\ref{alg:train_ulead} and~\ref{alg:infer_ulead} in Appendix~\ref{app:pseudocode}.
 
 	%% ============================================================
@@ -176,7 +179,8 @@
 
 	Algorithms~\ref{alg:train_ulead} and~\ref{alg:infer_ulead} present the training and inference procedures for uLEAD-TabPFN, respectively.
 
-	\begin{algorithm}[t]
+	\begin{algorithm}[H]
+		\footnotesize
 		\caption{Training uLEAD-TabPFN}
 		\label{alg:train_ulead}
 		\begin{algorithmic}[1]
@@ -192,20 +196,24 @@
 
 			\vspace{2pt}
 			\State \textbf{Train encoder $f_\theta$:}
-			\State Initialize encoder parameters $\theta$ \Comment{e.g., $f_\theta(\tilde{\mathbf{x}})=W\tilde{\mathbf{x}}+b$}
-			\For{each epoch}
+			\State Initialize affine encoder $f_\theta$ and independent affine decoder $g_\psi$
+			\For{epoch $e=0,\ldots,99$}
 			\For{each mini-batch $\mathcal{B}\subset \mathcal{X}_{\mathrm{train}}$}
 			\State Compute latent batch $Z_{\mathcal{B}} \gets \{\mathbf{z}_i=f_\theta(\tilde{\mathbf{x}}_i)\mid \mathbf{x}_i\in \mathcal{B}\}$
 			\State Compute context latents $Z_{\mathcal{C}} \gets \{\mathbf{z}=f_\theta(\tilde{\mathbf{x}})\mid \mathbf{x}\in\mathcal{C}\}$
 			\State $L_{\mathrm{dep}}\gets 0$
+			\If{$e\geq5$} \Comment{skip dependency fitting during warm-up}
 			\For{$j=1$ to $p$}
 			\State $\hat{\mu}_{ij} \gets \mathrm{TabPFNMean}(j;\, \mathbf{z}_{i,-j}, Z_{\mathcal{C}})$ for each $\mathbf{z}_i\in Z_{\mathcal{B}}$
 			\State $L_{\mathrm{dep}} \gets L_{\mathrm{dep}} + \frac{1}{|\mathcal{B}|}\sum_{\mathbf{z}_i\in Z_{\mathcal{B}}}(z_{ij}-\hat{\mu}_{ij})^2$
 			\EndFor
+			\EndIf
 			\State $L_{\mathrm{dep}}\gets \frac{1}{p}L_{\mathrm{dep}}$
-			\State $L_{\mathrm{rec}} \gets \frac{1}{|\mathcal{B}|}\sum_{\mathbf{x}_i\in\mathcal{B}} \|\tilde{\mathbf{x}}_i - W^\top \mathbf{z}_i\|_2^2$ \Comment{optional}
-			\State $L_{\mathrm{enc}} \gets \lambda_{\mathrm{dep}}L_{\mathrm{dep}}+\lambda_{\mathrm{rec}}L_{\mathrm{rec}}$
-			\State Update $\theta$ using $L_{\mathrm{enc}}$ (TabPFN frozen)
+			\State $\hat{\mathbf{x}}_i\gets g_\psi(\mathbf{z}_i)$ for $\mathbf{x}_i\in\mathcal{B}$
+			\State $L_{\mathrm{rec}} \gets \frac{1}{|\mathcal{B}|d}\sum_{\mathbf{x}_i\in\mathcal{B}}\sum_{k=1}^d \rho_1(\hat{x}_{ik}-\tilde{x}_{ik})$
+			\State Set $\lambda_{\mathrm{rec}}(e)$ using the warm-up, calibration, and cosine schedule in Appendix~\ref{app:implementation}
+			\State $L_{\mathrm{enc}} \gets L_{\mathrm{dep}}+\lambda_{\mathrm{rec}}(e)L_{\mathrm{rec}}$
+			\State Update $\theta$ and $\psi$ using $L_{\mathrm{enc}}$ (TabPFN frozen)
 			\EndFor
 			\EndFor
 
@@ -230,7 +238,8 @@
 	\end{algorithm}
 	\noindent\textbf{Remark.} $\hat{\mu}_{ij}$ denotes the conditional mean predicted for sample $i$ and latent dimension $j$, i.e., $\hat{\mu}_{ij}\approx\mathbb{E}[Z_j\mid Z_{-j}=\mathbf{z}_{i,-j},\mathcal{C}]$. $\oslash$ denotes element-wise division.
 
-	\begin{algorithm}[t]
+	\begin{algorithm}[H]
+		\footnotesize
 		\caption{Inference with uLEAD-TabPFN}
 		\label{alg:infer_ulead}
 		\begin{algorithmic}[1]
@@ -489,7 +498,7 @@
 		
 	We present an end-to-end case study on the \textit{Wilt} dataset to illustrate how uLEAD-TabPFN operates in practice, from latent representation learning to dependency-based scoring and interpretation. Wilt is a widely used benchmark for tabular anomaly detection derived from high-resolution remote sensing imagery, where diseased trees correspond to anomalous instances. The dataset consists of five continuous spectral and texture-related features extracted from multispectral and panchromatic image bands, including mean values of the green (Mean-G), red (Mean-R), and near-infrared (Mean-NIR) bands, as well as texture statistics from the panchromatic band (GLCM-Pan) and intensity variation measured by the standard deviation of the panchromatic band (SD-Pan). With a total of 4,819 samples (4,562 normal and 257 anomalous), its low dimensionality and well-defined physical feature semantics make Wilt particularly suitable for a detailed methodological analysis and interpretability study.
 	
-	On the Wilt dataset, uLEAD-TabPFN achieves a ROC-AUC of 97.5\% and a PR-AUC of 84.6\%, substantially outperforming existing baseline methods, which typically achieve ROC-AUC values around 60\% and PR-AUC values near 20\%. Relative to the average baseline performance, this corresponds to improvements of 81\% in ROC-AUC and 491\% in PR-AUC.
+	On the Wilt dataset, uLEAD-TabPFN achieves a ROC-AUC of 97.47\% and a PR-AUC of 84.63\%. The strongest baseline, FoMo-0D, achieves 97.13\% and 77.46\%, respectively: the ROC-AUC values are close, while the PR-AUC difference is larger. Relative to the average baseline performance in Tables~\ref{tab:rocaus_top10} and~\ref{tab:prauc_top10}, the improvements are 79.26\% in ROC-AUC and 476.64\% in PR-AUC.
 	
 	The goal of this case study is to understand why uLEAD-TabPFN performs particularly well on this dataset. To this end, we compare uLEAD-TabPFN with the ablated variants introduced in the ablation study of the main paper. Specifically, uLEAD-Original, which operates directly on the original feature space without latent transformation, achieves 85\% ROC-AUC and 47\% PR-AUC. Replacing TabPFN with a CART-based dependency estimator (uLEAD-CART) obtains 92\% ROC-AUC and 64\% PR-AUC. uLEAD-TabPFN without residual-scale normalization attains similar ROC-AUC (97.4\%) and PR-AUC (86.9\%) to the full model.
 	
